@@ -835,6 +835,8 @@ def restore_trainer_state(trainer, path, progress=None):
         accepts_start = False
 
     def later_batches(*args, **kwargs):
+        if not kwargs.get("train"):
+            return iter(batches(*args, **kwargs))
         if accepts_start:
             if kwargs.get("train") and random_key is not None:
                 mx.random.state[0][:] = random_key
