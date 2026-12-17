@@ -469,7 +469,9 @@ def test_restore_seeks_training_batches_instead_of_replaying_them(tmp_path):
     assert train_cli.restore_trainer_state(trainer, path) == (3, 6)
     iterator = trainer.task.batches("dataset", train=True, seed=0)
     assert next(iterator)["index"] == 3
-    assert calls == [(True, 3)]
+    validation = trainer.task.batches("dataset", train=False, seed=0)
+    assert next(validation)["index"] == 0
+    assert calls == [(True, 3), (False, 0)]
 
 
 def test_stop_and_caps_exit_all_ranks_at_the_same_report(tmp_path):
