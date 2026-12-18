@@ -1,8 +1,10 @@
+import re
+
 import mlx.core as mx
 import mlx.nn as nn
 
-from ..base import InputEmbeddingsFeatures
-from ..inkling.inkling import _split_gate_up, _to_mlx_conv, masked_scatter
+from ..base import InputEmbeddingsFeatures, masked_scatter_mlx
+from ..inkling.inkling import _split_gate_up, _to_mlx_conv
 from .config import ModelConfig
 from .language import LanguageModel
 from .vision import VisionModel
@@ -27,7 +29,7 @@ class Model(nn.Module):
             slots = input_ids == self.config.image_token_id
             if int(slots.sum()) != features.shape[0]:
                 raise ValueError("Image tokens do not match image features")
-            h = masked_scatter(h, mx.broadcast_to(slots[..., None], h.shape), features)
+            h = masked_scatter_mlx(h, slots, features)
         return InputEmbeddingsFeatures(inputs_embeds=h)
 
     def __call__(self, input_ids, pixel_values=None, mask=None, cache=None, **kwargs):
@@ -83,6 +85,7 @@ class Model(nn.Module):
             s in path
             for s in (
                 ".query",
+                "message_queries",
                 "gate_weight",
                 "e_score_correction_bias",
                 "weight_scale_2",
@@ -179,6 +182,22 @@ class Model(nn.Module):
                 out["vision_tower." + sub] = value
             elif key.startswith("model.mtp.") or key.startswith("mtp."):
                 continue
+            elif key == "language_model.model.message_input.query":
+                out["language_model.model.message_queries"] = value
+            elif match := re.fullmatch(
+                r"(language_model\.model\.layers\.\d+)\.(q|k|v|mlp)_message_gate\."
+                r"(down_proj|forget_gate_proj|message_gate_proj)\.weight",
+                key,
+            ):
+                # Early MLX exports used a Linear module for each controller weight.
+                layer, gate, projection = match.groups()
+                controller = "attn" if gate == "q" else gate
+                weight = {
+                    "down_proj": "down_weight",
+                    "forget_gate_proj": "forget_weight",
+                    "message_gate_proj": "gain_weight",
+                }[projection]
+                out[f"{layer}.controllers.{controller}.{weight}"] = value
             else:
                 out[key] = value
         for layer, tensors in experts.items():
@@ -205,4 +224,16 @@ class Model(nn.Module):
                     )
                     for projection, part in zip(projections, parts):
                         out[base + projection + "." + suffix] = part
+        base = "language_model.model."
+        if base + "middle_cycle_cross_pass_queries" in out:
+            width = self.config.text_config.hidden_size
+            attn_mlp = out.pop(base + "middle_cycle_cross_pass_queries").reshape(
+                -1, 2, width
+            )
+            kv = out.pop(base + "middle_cycle_cross_pass_kv_queries").reshape(
+                -1, 2, width
+            )
+            out[base + "message_queries"] = mx.concatenate(
+                [attn_mlp[:, :1], kv, attn_mlp[:, 1:]], axis=1
+            )
         return out
