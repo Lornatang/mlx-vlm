@@ -185,6 +185,7 @@ def test_run_saves_weights_when_a_cap_stops_training(tmp_path):
     import mlx.core as mx
 
     trainer = MagicMock()
+    trainer.task = SimpleNamespace(save_state=None, load_state=None)
     trainer.args.iters = settings.iters
     trainer.args.adapter_file = str(tmp_path / "adapters.safetensors")
     trainer.optimizer.state = {"step": mx.array(10), "weight": {"m": mx.zeros(2)}}
